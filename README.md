@@ -2,6 +2,8 @@
 
 **Recover an interrupted MP4 and catch the version that plays at the wrong speed.**
 
+**Demo video (82 s):** https://youtu.be/ggP0Tz78SoQ
+
 One damaged take, three H.264 reference profiles, two playable movies. Both have all 168 video packets from the test recording. One ends in 3.5 seconds. The original ran for seven.
 
 Last Take tries each decoder configuration, decodes the full result, and uses an approximate duration supplied by the operator to reject implausible timing. If two candidates remain, it stops. A separate packet receipt can verify the decision after selection. This is a deterministic recovery tool. It uses no generative model.
