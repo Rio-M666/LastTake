@@ -56,6 +56,39 @@ class Recovery(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'moov present'):
             inspect(REFS[0])
 
+    def assert_receipt_rejected(self, path, error):
+        for archil in (False, True):
+            with (self.subTest(archil=archil), patch('lasttake.local') as local,
+                  patch('lasttake.cloud') as remote):
+                with self.assertRaises(error):
+                    main(DATA, REFS, self.out, receipt=path, archil=archil)
+                self.assertFalse(self.out.exists())
+                local.assert_not_called()
+                remote.assert_not_called()
+
+    def test_missing_receipt(self):
+        self.assert_receipt_rejected(self.out.parent/'missing.txt', FileNotFoundError)
+
+    def test_invalid_receipt(self):
+        path = self.out.parent/'invalid.txt'
+        tb = '#tb 0: 1/24\n'
+        dims = '#dimensions 0: 960x540\n'
+        packet = '0, 0, 0, 1, 1, ' + 'a'*64 + '\n'
+        for case, text in {
+            'missing time base': dims + packet,
+            'missing dimensions': tb + packet,
+            'invalid time base': '#tb 0: 1/0\n' + dims + packet,
+            'trailing time base': '#tb 0: 1/24x\n' + dims + packet,
+            'zero time base': '#tb 0: 0/24\n' + dims + packet,
+            'invalid dimensions': tb + '#dimensions 0: 960x540bad\n' + packet,
+            'zero dimensions': tb + '#dimensions 0: 0x0\n' + packet,
+            'invalid packet': tb + dims + packet + 'bad row\n',
+            'no packets': tb + dims,
+        }.items():
+            with self.subTest(case=case):
+                path.write_text(text)
+                self.assert_receipt_rejected(path, ValueError)
+
     def test_bad_packet_receipt(self):
         path = self.out.parent/'edited.txt'
         text = (S/'receipt.txt').read_text()

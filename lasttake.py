@@ -67,6 +67,23 @@ def packet_hashes(data):
     return out
 
 
+def read_receipt(path):
+    log = path.read_text()
+    hashes = packet_hashes(log)
+    tb = re.search(r'(?m)^#tb 0: (\d+/\d+)[ \t]*$', log)
+    dims = re.search(r'(?m)^#dimensions 0: (\d+)x(\d+)[ \t]*$', log)
+    if not tb or not dims:
+        raise ValueError('Expected a CFR demo recording receipt with time base and size')
+    try:
+        time_base = Fraction(tb.group(1))
+    except ZeroDivisionError as exc:
+        raise ValueError('Invalid receipt time base') from exc
+    size = tuple(map(int, dims.groups()))
+    if time_base <= 0 or min(size) <= 0:
+        raise ValueError('Invalid receipt time base or dimensions')
+    return hashes, time_base, size
+
+
 def receipt_for(file):
     return packet_hashes(sp.check_output(['ffmpeg', '-nostdin', '-v', 'error',
         '-i', str(file), '-map', '0:v:0', '-c:v', 'copy', '-f', 'framehash',
@@ -183,6 +200,8 @@ def choose(rows, duration):
 
 
 def main(file, refs, out, receipt=None, archil=False, duration=None, compare=False):
+    if receipt is not None:
+        before, time_base, size = read_receipt(receipt)
     if duration is not None and not (0 < duration <= 3600):
         raise ValueError('Supply a positive duration in seconds, up to one hour')
     if compare and file.stat().st_size > 16 * 1024**2:
@@ -242,19 +261,13 @@ def main(file, refs, out, receipt=None, archil=False, duration=None, compare=Fal
                               seconds=chosen['seconds'],
                               output_sha256=chosen['output_sha256'])
                 # These hashes stay on the controller. The workers never see the receipt.
-                if receipt:
-                    log = receipt.read_text()
-                    before = packet_hashes(log)
-                    tb = re.search(r'(?m)^#tb 0: (\d+/\d+)', log)
-                    dims = re.search(r'(?m)^#dimensions 0: (\d+)x(\d+)', log)
-                    if not tb or not dims:
-                        raise ValueError('Expected a CFR demo recording receipt with time base and size')
+                if receipt is not None:
                     truth = hashlib.sha256(''.join(before).encode('ascii')).hexdigest()
                     for row in rows:
                         if row['ok']:
                             row['packets_match'] = row['packet_digest'] == truth
-                            row['timing_match'] = Fraction(row['rate']) * Fraction(tb.group(1)) == 1
-                            row['size_match'] = (row['width'], row['height']) == tuple(map(int, dims.groups()))
+                            row['timing_match'] = Fraction(row['rate']) * time_base == 1
+                            row['size_match'] = (row['width'], row['height']) == size
                     after = receipt_for(temp)
                     matches = sum(a == b for a,b in zip(before, after))
                     result.update(matches=matches, expected=len(before), actual=len(after))
