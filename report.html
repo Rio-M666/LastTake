@@ -82,6 +82,12 @@ if(archil){
  shortId(parent,r.parent);
  make(parent,'p','num',(r.region??'—')+' · archil '+(r.sdk??'—'));
  const shared=group('Shared input'), uploads=r.video_uploads??1;
+ if(r.disk){
+  const disk=make(shared,'p','num','Disk ');
+  shortId(disk,r.disk);
+  make(disk,'span','',' · RO '+(r.disk_mount||'/input'));
+  if(r.disk_verified===true)make(shared,'p','identical',r.disk_kept?'Disk vault verified (kept)':'Disk readback verified (ephemeral)')
+ }
  make(shared,'span','num',uploads+(uploads===1?' upload':' uploads')+' · ');
  shortId(shared,r.input_sha256,12);
  if(!r.input_sha256 || r.candidates.some(x=>!x.input_sha256))make(shared,'p','','Input hash unavailable');
@@ -94,6 +100,7 @@ if(archil){
   make(item,'b','num',value===null?'—':value+' s')
  }
  const times=r.candidates.map(x=>x.fork_ms).filter(Number.isFinite);
+ if(r.disk && Number.isFinite(r.upload_ms))metric('Upload',seconds(r.upload_ms));
  metric('Prepare',seconds(r.prepare_ms));
  metric('Forks',times.length?seconds(Math.min(...times))+'–'+seconds(Math.max(...times)):null);
  metric('Parallel race',seconds(r.race_ms));

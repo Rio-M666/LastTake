@@ -122,4 +122,5 @@ def attempt(path, target, cfg):
 
 if __name__ == '__main__':
     conf = json.loads(Path('profiles.json').read_text())[int(sys.argv[1])]
-    print(json.dumps(attempt(Path('take.mp4'), Path('.'), conf)))
+    src = Path(sys.argv[2]) if len(sys.argv) > 2 else Path('take.mp4')
+    print(json.dumps(attempt(src, Path('.'), conf)))

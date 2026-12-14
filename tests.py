@@ -1,7 +1,9 @@
 """Regression checks against a real interrupted encoder. No network or API key."""
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+import json
 from pathlib import Path
+import subprocess as sp
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import ANY, MagicMock, Mock, call, patch
@@ -51,6 +53,20 @@ class Recovery(unittest.TestCase):
 
     def test_no_receipt(self):
         self.assertEqual(self.go(duration=6.8, receipt=None)['status'], 'decoded')
+
+    def test_reference_limit(self):
+        refs = REFS.copy()
+        for scale in (2, 3, 4, 6):
+            ref = self.out.parent / f'slower-{scale}.mp4'
+            sp.run(['ffmpeg', '-nostdin', '-v', 'error', '-itsscale', str(scale),
+                    '-i', str(REFS[1]), '-c', 'copy', str(ref)], check=True, timeout=15)
+            refs.append(ref)
+        for invalid in ([], refs):
+            with self.assertRaisesRegex(ValueError, 'Provide one to six reference clips'):
+                self.go(refs=invalid)
+        result = self.go(refs=refs[:6])
+        self.assertEqual(len(result['candidates']), 6)
+        self.assertEqual(result['status'], 'matched')
 
     def test_intact(self):
         with self.assertRaisesRegex(ValueError, 'moov present'):
@@ -145,32 +161,157 @@ class SandboxCleanup(unittest.TestCase):
         self.assertIn('box', self.stderr.getvalue())
         self.assertEqual(self.stdout.getvalue(), '')
 
-    def test_cloud_ttl_and_cleanup_on_error(self):
+    def mock_cloud(self):
         archil = MagicMock()
-        create = archil.Archil.return_value.__enter__.return_value.sandboxes.create
-        parent = self.sandbox('parent', 'running')
-        paused_parent = self.sandbox('parent', 'paused')
-        first, second = self.sandbox('first'), self.sandbox('second')
-        create.return_value = parent
-        parent.exec.return_value = Mock(exit_code=0, stdout='')
-        parent.pause.return_value = paused_parent
-        paused_parent.fork.side_effect = [first, second]
-        deleted = []
-        for box in (paused_parent, first, second):
-            box.delete.side_effect = lambda box=box: deleted.append(box.id)
-
         self.enterContext(patch.dict('sys.modules', archil=archil))
         self.enterContext(patch('lasttake.importlib.metadata.version', return_value='0.27.0'))
-        rig = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.dict('os.environ', ARCHIL_API_KEY='mock'))
+        self.rig = Path(self.enterContext(TemporaryDirectory()))
+        self.out = self.rig / 'out'
+        self.client = archil.Archil.return_value.__enter__.return_value
+        self.disk = Mock(id='disk-test')
+        self.client.disks.create.return_value.disk = self.disk
+        self.mount = archil.SandboxMountSpec
+        self.parent = self.sandbox('parent')
+        self.client.sandboxes.create.return_value = self.parent
+        self.parent.exec.return_value = Mock(exit_code=0, stdout='')
+        self.stopped = self.sandbox('parent', 'stopped')
+        self.parent.stop.return_value = self.stopped
+        self.first, self.second = self.sandbox('first'), self.sandbox('second')
+        for child in (self.first, self.second):
+            child.mounts = [Mock(read_only=True)]
+        self.stopped.fork.side_effect = [self.first, self.second]
+        self.trace = Mock()
+        for name, method in (
+            ('create_disk', self.client.disks.create), ('put', self.disk.put_object),
+            ('mount', self.mount), ('create_parent', self.client.sandboxes.create),
+            ('stop', self.parent.stop), ('fork', self.stopped.fork),
+            ('delete_second', self.second.delete), ('delete_first', self.first.delete),
+            ('delete_parent', self.stopped.delete), ('get', self.disk.get_object),
+            ('delete_disk', self.disk.delete),
+        ):
+            self.trace.attach_mock(method, name)
+
+    def startup_calls(self, tag):
+        return [
+            call.create_disk(name=tag), call.put('input/take.mp4', DATA.read_bytes(), content_type='video/mp4'),
+            call.mount(disk=self.disk, path='/input', subdirectory='input', read_only=True),
+            call.create_parent(name=tag, base_image='python:3.12-slim-trixie',
+                               vcpu_count=2, mem_size_mib=2048, mounts=[self.mount.return_value],
+                               max_ttl_seconds=1200, idle_ttl_seconds=360),
+            call.stop(), call.fork(name=f'{tag}-0')]
+
+    def test_cloud_ttl_and_cleanup_on_error(self):
+        self.mock_cloud()
         with self.assertRaisesRegex(RuntimeError, 'evaluation failed'):
-            with cloud(DATA, [{}, {}], rig, {'candidates': [{}, {}]}):
+            with cloud(DATA, [{}, {}], self.rig, {'candidates': [{}, {}]}):
                 raise RuntimeError('evaluation failed')
 
-        create.assert_called_once_with(name=ANY, base_image='python:3.12-slim-trixie',
-                                       vcpu_count=2, mem_size_mib=2048,
-                                       max_ttl_seconds=1200, idle_ttl_seconds=360)
-        parent.delete.assert_not_called()
-        self.assertEqual(deleted, ['second', 'first', 'parent'])
+        tag = self.client.disks.create.call_args.kwargs['name']
+        self.assertEqual(self.trace.method_calls, self.startup_calls(tag) + [
+            call.fork(name=f'{tag}-1'),
+            call.delete_second(), call.delete_first(), call.delete_parent(), call.delete_disk()])
+        self.assertEqual(self.parent.files.upload_file.call_args_list, [
+            call(str(S.parent/'worker.py'), '/work/worker.py'),
+            call(str(self.rig/'profiles.json'), '/work/profiles.json')])
+        self.parent.pause.assert_not_called()
+        self.parent.delete.assert_not_called()
+        self.stopped.stop.assert_not_called()
+        self.first.stop.assert_called_once_with()
+        self.second.stop.assert_called_once_with()
+
+    def test_bad_mount_releases_forks(self):
+        for mounts in ([], [Mock(read_only=False)]):
+            with self.subTest(mounts=mounts):
+                self.mock_cloud()
+                self.second.mounts = mounts
+                with self.assertRaisesRegex(RuntimeError, 'read-only'):
+                    with cloud(DATA, [{}, {}], self.rig, {'candidates': [{}, {}]}):
+                        self.fail('Invalid mount accepted')
+                self.assertEqual(self.trace.method_calls[-4:], [
+                    call.delete_second(), call.delete_first(), call.delete_parent(), call.delete_disk()])
+
+    def mock_recovery(self):
+        self.mock_cloud()
+        video = REFS[1]
+        info = dict(input_sha256=sha(DATA), ok=True, width=960, height=540,
+                    output_sha256=sha(video), frames=168, seconds=7)
+        self.first.exec.return_value = Mock(exit_code=0, stdout=json.dumps(info))
+        self.first.files.download_file.side_effect = lambda src, dst: Path(dst).write_bytes(video.read_bytes())
+        self.disk.get_object.return_value = video.read_bytes()
+
+    def test_cloud_persistence(self):
+        for keep in (False, True):
+            with self.subTest(keep_disk=keep):
+                self.mock_recovery()
+                report = main(DATA, [REFS[1]], self.out, archil=True, keep_disk=keep)
+                self.first.exec.assert_called_once_with('cd /work && python3 worker.py 0 /input/take.mp4',
+                                                        timeout_seconds=300)
+                tag = self.client.disks.create.call_args.kwargs['name']
+                prefix = f'runs/{tag}/'
+                video, evidence, proof = [prefix + name for name in ('recovered.mp4', 'evidence.json', 'proof.html')]
+                self.assertEqual(report['disk_artifacts'], [video, evidence, proof])
+                self.assertEqual(report['disk'], self.disk.id)
+                self.assertEqual(report['disk_mount'], '/input')
+                self.assertIs(report['disk_read_only'], True)
+                self.assertEqual(report['video_uploads'], 1)
+                self.assertGreaterEqual(report['upload_ms'], 0)
+                self.assertEqual(report['disk_kept'], keep)
+                self.assertIs(report['disk_verified'], True)
+                self.assertEqual(report['disk_readback_sha256'], sha(self.out/'recovered.mp4'))
+                self.assertEqual(json.loads((self.out/'evidence.json').read_text()), report)
+                embedded = (self.out/'proof.html').read_text().split('const r=', 1)[1]
+                self.assertEqual(json.JSONDecoder().raw_decode(embedded)[0], report)
+                self.assertEqual(self.trace.method_calls, self.startup_calls(tag) + [
+                    call.delete_first(), call.delete_parent(),
+                    call.put(video, (self.out/'recovered.mp4').read_bytes(), content_type='video/mp4'),
+                    call.get(video),
+                    call.put(evidence, (self.out/'evidence.json').read_bytes(), content_type='application/json'),
+                    call.put(proof, (self.out/'proof.html').read_bytes(), content_type='text/html'),
+                ] + ([] if keep else [call.delete_disk()]))
+                self.assertIn(('Kept' if keep else 'Released') + ' disk disk-test', self.stdout.getvalue())
+
+    def test_cloud_no_match_persists_only_evidence(self):
+        self.mock_cloud()
+        info = dict(input_sha256=sha(DATA), ok=False)
+        self.first.exec.return_value = Mock(exit_code=0, stdout=json.dumps(info))
+        report = main(DATA, [REFS[1]], self.out, archil=True)
+        key = 'runs/' + self.client.disks.create.call_args.kwargs['name'] + '/evidence.json'
+        self.assertEqual(report['status'], 'no match')
+        self.assertEqual(report['disk_artifacts'], [key])
+        self.assertNotIn('disk_verified', report)
+        self.disk.get_object.assert_not_called()
+        self.assertEqual(self.trace.method_calls[-4:], [
+            call.delete_first(), call.delete_parent(),
+            call.put(key, (self.out/'evidence.json').read_bytes(), content_type='application/json'),
+            call.delete_disk()])
+
+    def test_bad_readback(self):
+        self.mock_recovery()
+        self.disk.get_object.return_value = b'corrupt'
+        with self.assertRaisesRegex(RuntimeError, 'Disk readback checksum differs'):
+            main(DATA, [REFS[1]], self.out, archil=True)
+        self.disk.delete.assert_called_once_with()
+        self.assertNotIn('disk_verified', json.loads((self.out/'evidence.json').read_text()))
+
+    def test_failed_vm_delete_blocks_persistence(self):
+        self.mock_recovery()
+        self.first.delete.side_effect = RuntimeError('delete refused')
+        with self.assertRaisesRegex(RuntimeError, 'Sandbox deletion failed'):
+            main(DATA, [REFS[1]], self.out, archil=True)
+        self.stopped.delete.assert_called_once_with()
+        self.disk.put_object.assert_called_once_with('input/take.mp4', ANY, content_type='video/mp4')
+        self.disk.delete.assert_called_once_with()
+
+    def test_disk_cleanup_after_upload_failure(self):
+        self.mock_cloud()
+        self.disk.put_object.side_effect = RuntimeError('upload failed')
+        self.disk.delete.side_effect = RuntimeError('delete failed')
+        with self.assertRaisesRegex(RuntimeError, 'upload failed'):
+            main(DATA, [REFS[1]], self.out, archil=True)
+        self.client.sandboxes.create.assert_not_called()
+        self.disk.delete.assert_called_once_with()
+        self.assertIn('delete failed', self.stderr.getvalue())
 
 
 if __name__ == '__main__':

@@ -118,58 +118,132 @@ def clean(box):
         current.delete()
     except Exception as exc:
         warn('Cleanup incomplete for {}. Check Archil console.', exc)
-    else:
+        return False
+    with suppress(Exception):
+        print('Released', box.id)
+    return True
+
+
+def clean_disk(disk):
+    try:
+        disk.delete()
+    except Exception as exc:
         with suppress(Exception):
-            print('Released', box.id)
+            print(f'Cleanup incomplete for disk {disk.id}. Check Archil console.',
+                  f'{type(exc).__name__}: {exc}', file=sys.stderr)
+        return False
+    with suppress(Exception):
+        print('Released disk', disk.id)
+    return True
+
+
+def write_report(out, report, render_html_fn):
+    (out/'evidence.json').write_text(json.dumps(report, indent=2, ensure_ascii=False))
+    render_html_fn()
 
 
 @contextmanager
-def cloud(file, configs, rig, report):
-    from archil import Archil
+def cloud(file, configs, rig, report, keep_disk=False):
+    from archil import Archil, SandboxMountSpec
     tag = 'lasttake-' + uuid.uuid4().hex[:8]
     region = os.getenv('ARCHIL_REGION', 'aws-us-east-1')
-    with Archil(region=region, timeout=180, max_throttle_wait=30) as client, ExitStack() as stack:
-        t = time.monotonic()
-        parent = client.sandboxes.create(name=tag, base_image='python:3.12-slim-trixie',
-                                         vcpu_count=2, mem_size_mib=2048,
-                                         max_ttl_seconds=1200, idle_ttl_seconds=360)
-        parent_ref = [parent]
-        stack.callback(lambda: clean(parent_ref[0]))
-        print('Archil parent', parent.id, flush=True)
-        report.update(parent=parent.id, region=region, sdk=importlib.metadata.version('archil'))
-        run_remote(parent, 'set -eu; apt-get update -qq >/dev/null; '
-                   'DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ffmpeg >/dev/null')
-        report['tool'] = run_remote(parent, 'ffmpeg -version | head -1').strip()
-        profile_file = rig / 'profiles.json'
-        profile_file.write_text(json.dumps(configs))
-        for local, remote in [(HERE/'worker.py', 'worker.py'), (profile_file, 'profiles.json'),
-                              (file, 'take.mp4')]:
-            parent.files.upload_file(str(local), '/work/' + remote)
-        report['video_uploads'] = 1
-        parent = parent.pause()
-        parent_ref[0] = parent
-        report['prepare_ms'] = round(1000*(time.monotonic()-t))
-        # No additional mounts. The paused parent's root disk contains the input.
-        children = []
-        for i in range(len(configs)):
+    with Archil(region=region, timeout=180, max_throttle_wait=30) as client, ExitStack() as disk_stack:
+        created = client.disks.create(name=tag)
+        disk = created.disk
+        disk_failed = []
+        if keep_disk:
+            disk_stack.callback(lambda: print('Kept disk', disk.id, flush=True))
+        else:
+            def release_disk():
+                if not clean_disk(disk):
+                    disk_failed.append(disk.id)
+            disk_stack.callback(release_disk)
+        print('Archil disk', disk.id, flush=True)
+        t_up = time.monotonic()
+        disk.put_object('input/take.mp4', file.read_bytes(), content_type='video/mp4')
+        report.update(disk=disk.id, disk_mount='/input', disk_read_only=True, disk_kept=keep_disk,
+                      video_uploads=1, upload_ms=round(1000*(time.monotonic()-t_up)))
+
+        with ExitStack() as vm_stack:
+            unreleased = []
+
+            def release(box):
+                if not clean(box):
+                    unreleased.append(box.id)
+
+            def release_vms():
+                vm_stack.close()
+                if unreleased:
+                    raise RuntimeError('Sandbox deletion failed: ' + ', '.join(unreleased))
+
             t = time.monotonic()
-            child = parent.fork(name=f'{tag}-{i}')
-            stack.callback(clean, child)
-            children.append(child)
-            report['candidates'][i].update(fork=child.id, fork_ms=round(1000*(time.monotonic()-t)))
-            print('Fork', i+1, child.id, flush=True)
+            mount = SandboxMountSpec(disk=disk, path='/input', subdirectory='input', read_only=True)
+            parent = client.sandboxes.create(name=tag, base_image='python:3.12-slim-trixie',
+                                             vcpu_count=2, mem_size_mib=2048, mounts=[mount],
+                                             max_ttl_seconds=1200, idle_ttl_seconds=360)
+            parent_ref = [parent]
+            vm_stack.callback(lambda: release(parent_ref[0]))
+            print('Archil parent', parent.id, flush=True)
+            report.update(parent=parent.id, region=region, sdk=importlib.metadata.version('archil'))
+            run_remote(parent, 'set -eu; apt-get update -qq >/dev/null; '
+                       'DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ffmpeg >/dev/null')
+            report['tool'] = run_remote(parent, 'ffmpeg -version | head -1').strip()
+            profile_file = rig / 'profiles.json'
+            profile_file.write_text(json.dumps(configs))
+            parent.files.upload_file(str(HERE/'worker.py'), '/work/worker.py')
+            parent.files.upload_file(str(profile_file), '/work/profiles.json')
+            # A parent with a Disk mount must be stopped before forking.
+            parent = parent.stop()
+            parent_ref[0] = parent
+            report['prepare_ms'] = round(1000*(time.monotonic()-t))
+            children = []
+            for i in range(len(configs)):
+                t = time.monotonic()
+                child = parent.fork(name=f'{tag}-{i}')
+                vm_stack.callback(release, child)
+                if 'mounts' in dir(child):
+                    mounts = child.mounts
+                    if not mounts or any(m.read_only is not True for m in mounts):
+                        raise RuntimeError('Fork missing read-only Disk mount')
+                children.append(child)
+                report['candidates'][i].update(fork=child.id, fork_ms=round(1000*(time.monotonic()-t)))
+                print('Fork', i+1, child.id, flush=True)
 
-        def evaluate(i):
-            return json.loads(run_remote(children[i], f'cd /work && python3 worker.py {i}'))
+            def evaluate(i):
+                return json.loads(run_remote(children[i], f'cd /work && python3 worker.py {i} /input/take.mp4'))
 
-        def fetch(i, dst):
-            children[i].files.download_file('/work/recovered.mp4', str(dst))
+            def fetch(i, dst):
+                children[i].files.download_file('/work/recovered.mp4', str(dst))
 
-        yield evaluate, fetch
+            def persist(out, recovered_path, render_html_fn):
+                release_vms()
+                prefix = f'runs/{tag}/'
+                artifacts = []
+                if recovered_path.exists():
+                    key = prefix + 'recovered.mp4'
+                    expected = report.get('output_sha256') or sha(recovered_path)
+                    disk.put_object(key, recovered_path.read_bytes(), content_type='video/mp4')
+                    got = hashlib.sha256(disk.get_object(key)).hexdigest()
+                    if got != expected:
+                        raise RuntimeError('Disk readback checksum differs')
+                    report.update(disk_verified=True, disk_readback_sha256=got)
+                    artifacts.append(key)
+                files = [(out/'evidence.json', 'application/json')]
+                if (out/'proof.html').exists():
+                    files.append((out/'proof.html', 'text/html'))
+                report['disk_artifacts'] = artifacts + [prefix + path.name for path, _ in files]
+                write_report(out, report, render_html_fn)
+                for path, content_type in files:
+                    disk.put_object(prefix + path.name, path.read_bytes(), content_type=content_type)
+
+            yield evaluate, fetch, release_vms, persist
+        disk_stack.close()
+        if disk_failed:
+            raise RuntimeError('Disk deletion failed: ' + ', '.join(disk_failed))
 
 
 @contextmanager
-def local(file, configs, rig, report):
+def local(file, configs, rig, report, keep_disk=False):
     report['tool'] = sp.check_output(['ffmpeg', '-version'], text=True).splitlines()[0]
     def evaluate(i):
         dest = rig / str(i)
@@ -178,7 +252,11 @@ def local(file, configs, rig, report):
 
     def fetch(i, dst):
         shutil.copyfile(rig / str(i) / 'recovered.mp4', dst)
-    yield evaluate, fetch
+
+    def noop(*args):
+        pass
+
+    yield evaluate, fetch, noop, noop
 
 
 def choose(rows, duration):
@@ -199,7 +277,7 @@ def choose(rows, duration):
     return possible
 
 
-def main(file, refs, out, receipt=None, archil=False, duration=None, compare=False):
+def main(file, refs, out, receipt=None, archil=False, duration=None, compare=False, keep_disk=False):
     if receipt is not None:
         before, time_base, size = read_receipt(receipt)
     if duration is not None and not (0 < duration <= 3600):
@@ -211,8 +289,8 @@ def main(file, refs, out, receipt=None, archil=False, duration=None, compare=Fal
     file = file.resolve()
     if not 0 < file.stat().st_size <= 256 * 1024**2:
         raise ValueError('Use a short recording up to 256 MiB for this prototype')
-    if not 1 <= len(refs) <= 3:
-        raise ValueError('Provide one to three reference clips')
+    if not 1 <= len(refs) <= 6:
+        raise ValueError('Provide one to six reference clips')
     inspect(file)
     baseline = sp.run(['ffprobe', '-v', 'error', '-show_format', str(file)],
                       capture_output=True, text=True, timeout=20)
@@ -234,9 +312,18 @@ def main(file, refs, out, receipt=None, archil=False, duration=None, compare=Fal
     print(result['probe'], '•', len(rows), 'decoder profiles', flush=True)
     t = time.monotonic()
     path = out / 'recovered.mp4'
+
+    def render_html():
+        template = HERE / 'report.html'
+        if path.exists() and template.exists() and path.stat().st_size <= 32 * 1024**2:
+            data = json.dumps(result, ensure_ascii=True).replace('<',r'\u003c')
+            movie = base64.b64encode(path.read_bytes()).decode()
+            html = template.read_text().replace('__ALT__', alternate).replace('__MOVIE__', movie)
+            (out/'proof.html').write_text(html.replace('__RUN__', data))
+
     with tempfile.TemporaryDirectory() as tmp:
         backend = cloud if archil else local
-        with backend(file, configs, Path(tmp), result) as (evaluate, fetch):
+        with backend(file, configs, Path(tmp), result, keep_disk=keep_disk) as (evaluate, fetch, release_vms, persist):
             started = time.monotonic()
             with ThreadPoolExecutor(max_workers=len(rows)) as pool:
                 for row, info in zip(rows, pool.map(evaluate, range(len(rows)))):
@@ -292,15 +379,11 @@ def main(file, refs, out, receipt=None, archil=False, duration=None, compare=Fal
                             alternate = base64.b64encode(alt.read_bytes()).decode()
                             result['comparison'] = j
                             break
-    result['elapsed_ms'] = round(1000*(time.monotonic()-t))
-    result['unchanged'] = sha(file) == result['input_sha256']
-    (out/'evidence.json').write_text(json.dumps(result, indent=2, ensure_ascii=False))
-    if path.exists():
-        template = HERE / 'report.html'
-        if template.exists() and path.stat().st_size <= 32 * 1024**2:
-            data = json.dumps(result, ensure_ascii=True).replace('<',r'\u003c')
-            movie = base64.b64encode(path.read_bytes()).decode()
-            (out/'proof.html').write_text(template.read_text().replace('__ALT__',alternate).replace('__MOVIE__', movie).replace('__RUN__', data))
+            release_vms()
+            result['elapsed_ms'] = round(1000*(time.monotonic()-t))
+            result['unchanged'] = sha(file) == result['input_sha256']
+            write_report(out, result, render_html)
+            persist(out, path, render_html)
     print(result['mode'], result['status'], '•', out.resolve())
     return result
 
@@ -314,6 +397,7 @@ if __name__ == '__main__':
     parser.add_argument('--compare', action='store_true', help='Embed one rejected timing variant for comparison')
     parser.add_argument('--receipt', type=Path, help='Optional local SHA-256 framehash sidecar')
     parser.add_argument('--archil', action='store_true', help='Upload the damaged recording to Archil')
+    parser.add_argument('--keep-disk', action='store_true', help='Keep the Archil Disk with the input and run artifacts')
     args = parser.parse_args()
     state = main(**vars(args))
     if state['status'] not in ('matched','decoded') or not state['unchanged']:
