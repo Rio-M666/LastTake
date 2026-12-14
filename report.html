@@ -1,0 +1,81 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; media-src data: blob:">
+<title>Last Take • Recovery report</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f4ed;color:#172a30;font:16px/1.45 system-ui,-apple-system,sans-serif}
+main{max-width:1160px;margin:auto;padding:0 32px 34px}header,.line,section,.bar,.brand{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{padding:18px 0;border-bottom:1px solid #c0c8c4}.brand{font-weight:850;font-size:23px;letter-spacing:-1px;gap:8px}
+svg{display:block}.tag,small,th,.code,.chip,.tabtime{font:600 12px/1.35 ui-monospace,"SFMono-Regular",Consolas,monospace;letter-spacing:.5px}
+.tag,th,small,.chip{text-transform:uppercase}.tag{display:flex;align-items:center;gap:9px}.tag:before{content:"";width:8px;height:8px;background:#e45636;border-radius:50%}
+section{margin:24px 0 20px}h1{font:normal clamp(35px,4.2vw,60px)/1.04 Georgia,serif;letter-spacing:-2px;margin:0 0 9px}p{margin:0;color:#465a60}button,a{color:inherit;cursor:pointer;font:650 15px/1.2 system-ui;text-decoration:none;border-radius:8px;border:1px solid #bcc2bc;padding:12px 18px;white-space:nowrap;background:none}button{background:#13282e;color:#fff;border-color:#13282e}button:hover,a:hover{opacity:.8}
+#players{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}.player{background:#fffefa;border:1px solid #cdd0ca;overflow:hidden;border-radius:12px}
+.line{padding:11px 16px;font-size:15px;gap:6px}.line b{font-variant-numeric:tabular-nums}.chip{border-radius:5px;background:#d5f1e2;color:#0b5b43;padding:5px 9px;letter-spacing:.2px}
+.fail .chip{background:#ffe4d6;color:#953b18}video{width:100%;display:block;background:#101729;aspect-ratio:16/9;object-fit:contain}.tabtime{color:#5d6963;font-weight:500}
+.track{height:5px;background:#d0d1c9}.track span{height:100%;background:#198262;display:block;width:0}.fail .track span{background:#d8552d}
+.bar{padding:10px 14px;color:#4c615d;font-size:14px}.bar span:last-child{font:13px ui-monospace,monospace}
+h2{margin:0;font-size:22px;letter-spacing:-.6px}.sub{margin-top:22px;margin-bottom:10px}
+table{width:100%;border-collapse:collapse;text-align:left}th{font-size:11px;color:#586b6d}
+th,td{padding:10px 12px;border-bottom:1px solid #cdd1cc}td{font-size:14px;font-variant-numeric:tabular-nums}tr.chosen{background:#ddede4;color:#15533b;font-weight:650}
+footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:22px 0}details{padding:10px 0}summary{cursor:pointer}pre{font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}
+#msg{font-size:13px}#note{font-size:14px;margin:14px 0 0}.smallprint{font-size:12px;border-top:1px solid #cdd1cc;padding-top:12px}
+@media(max-width:770px){main{padding:0 14px 20px}section{display:block;margin:17px 0}section button{margin-top:12px}#players{grid-template-columns:1fr;gap:12px}
+.tag{font-size:10px}.line{padding:8px 9px}table,tbody,tr,td{display:block}thead{display:none}tr{display:grid;grid-template-columns:1fr 1fr;gap:2px;border-bottom:1px solid #cdd1cc;padding:8px 6px}
+td{border:none;padding:2px 4px;font-size:13px}td:first-child,td:last-child{font-weight:700}footer>*{font-size:13px}#origin{font-size:14px}}
+</style></head><body><main>
+<header><div class="brand"><svg aria-hidden="true" viewBox="0 0 36 28" width="36" height="28"><path fill="#192d33" d="M1 9H7L13 25H7ZM10 9H16L22 25H16ZM19 9H25L31 25H25Z"/><circle fill="#eb563b" cx="29" cy="4" r="4"/></svg>Last Take</div><div id="tag" class="tag"></div></header>
+<section><div><h1 id="title"></h1><p id="origin"></p></div><button id="play">Play both</button></section>
+<div id="players"></div>
+<section class="sub"><h2>Recovery trials</h2><small id="stamp"></small></section>
+<table><thead><tr><th>Reference</th><th>Decoder profile</th><th>Duration</th><th>Packet hashes</th><th>Decision</th></tr></thead><tbody id="trials"></tbody></table>
+<p id="note"></p>
+<footer><a id="save" download="last-take.mp4">↓ &nbsp;Save recovery</a><a id="receipt" download="evidence.json">↓ &nbsp;Evidence JSON</a><button id="check">Check file SHA-256</button><span id="msg" role="status"></span></footer>
+<details><summary>Inspect run details</summary><pre id="raw"></pre></details>
+<p id="fine" class="smallprint"></p>
+<noscript>Open this offline report in a browser with JavaScript enabled.</noscript></main>
+<script>
+const r=__RUN__, clips=['__MOVIE__','__ALT__'], $=id=>document.getElementById(id);
+const make=(p,t,c,v)=>{let n=document.createElement(t);n.className=c||'';n.textContent=v??'';p.append(n);return n};
+const two=!!clips[1], winner=r.candidates[r.selected], others=two?[r.comparison,r.selected]:[r.selected];
+const equal=two && r.candidates[r.comparison].packet_digest===winner.packet_digest;
+$('tag').textContent=r.mode+' run  /  '+(r.status==='matched'?'Receipt matched':r.status==='partial'?'Partial recovery':'Decode only');
+$('title').textContent=equal?'Same frames. Two speeds.':two?'One take. Two speeds.':'A second chance to play.';
+$('origin').textContent='Input failed  ·  '+r.probe+(r.duration_hint?'   /   Expected about '+r.duration_hint+' seconds.':'');
+$('stamp').textContent=r.mode==='Archil'?'1 video upload  /  '+r.candidates.length+' Archil forks':'Local FFmpeg  /  '+r.candidates.length+' profiles';
+const players=[];
+function asBlob(b){const raw=atob(b),bytes=new Uint8Array(raw.length);for(let j=0;j<raw.length;j++)bytes[j]=raw.charCodeAt(j);return new Blob([bytes],{type:'video/mp4'})}
+const files=clips.map(asBlob);
+for(let i of others){
+ const bad=i!==r.selected,row=r.candidates[i], box=make($('players'),'article','player'+(bad?' fail':''));
+ const h=make(box,'div','line');
+ make(h,'b','',row.seconds.toFixed(2)+' s   /   '+row.fps+' fps');make(h,'span','chip',bad?'Timing mismatch':'Selected');
+ const v=make(box,'video');v.preload='auto';v.muted=true;v.playsInline=true;v.src=URL.createObjectURL(files[bad?1:0]);v.setAttribute('aria-label',bad?'Rejected timing':'Selected recovery');
+ const track=make(make(box,'div','track'),'span'),bar=make(box,'div','bar');
+ make(bar,'span','',row.frames+' frames decoded');const clock=make(bar,'span','','0.00 s');
+ v.ontimeupdate=()=>{clock.textContent=v.currentTime.toFixed(2)+' s';track.style.width=(100*v.currentTime/row.seconds)+'%'};
+ v.onended=()=>{clock.textContent='End  /  '+row.seconds.toFixed(2)+' s';if(players.every(p=>p.ended))$('play').textContent='Replay'};
+ v.onerror=()=>{$('msg').textContent='H.264 unavailable in this browser. Download the recovery to play.'};
+ players.push(v);if(!bad)$('save').href=v.src
+}
+if(!two){$('players').style.gridTemplateColumns='minmax(0,720px)';$('play').textContent='Play'}
+$('play').onclick=async()=>{
+ if(players.some(p=>!p.paused&&!p.ended)){players.forEach(p=>p.pause());$('play').textContent='Replay';return}
+ try{players.forEach(p=>p.currentTime=0);await Promise.all(players.map(p=>p.play()));$('play').textContent='Pause'}
+ catch{$('msg').textContent='Open in Safari or Chrome with H.264 playback enabled.'}
+};
+for(const [i,x] of r.candidates.entries()){
+ const tr=make($('trials'),'tr',r.selected===i?'chosen':'');
+ const proof=x.packets_match===undefined?'—':x.packets_match?x.frames+' / '+r.expected+' match':'Mismatch';
+ for(const val of [x.ref,x.profile+' · '+x.fps+' fps',x.ok?x.seconds.toFixed(2)+' s':'—',proof,x.decision])make(tr,'td','',val)
+}
+$('note').textContent=(equal?'Both versions contain the same ordered video packets. ':'')+(r.duration_hint?'The duration hint rules out clips more than 10% off. ':'')+(r.expected?'The recording receipt checks the result after selection.':'No recording receipt was supplied.');
+$('raw').textContent=JSON.stringify(r,null,2);
+$('receipt').href=URL.createObjectURL(new Blob([$('raw').textContent],{type:'application/json'}));
+$('check').onclick=async()=>{
+ try{const digest=await crypto.subtle.digest('SHA-256',await files[0].arrayBuffer());
+ const got=Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,'0')).join('');
+ $('msg').textContent=got===r.output_sha256?'File matches this report  •  '+got.slice(0,12)+'…':'File mismatch'}catch{$('msg').textContent='File hashing unavailable here.'}
+};
+$('fine').textContent=(r.mode==='Archil'?'Captured Archil run. ':'Local demonstration. No Archil sandbox was used for this run. ')+
+ 'Video-only H.264. The file check compares the embedded MP4 with the output digest in this report.';
+</script></body></html>
