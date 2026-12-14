@@ -6,6 +6,8 @@ One damaged take, three H.264 reference profiles, two playable movies. Both have
 
 Last Take tries each decoder configuration, decodes the full result, and uses an approximate duration supplied by the operator to reject implausible timing. If two candidates remain, it stops. A separate packet receipt can verify the decision after selection. This is a deterministic recovery tool. It uses no generative model.
 
+![Offline proof.html generated from the verified Archil cloud run](docs/proof-archil.png)
+
 ## Reproduce the case
 
 Use Python 3.10+ and FFmpeg with ffprobe on PATH. Tested locally with Python 3.12 and FFmpeg 7.1.6 on Linux. The included diagnostic fixture was created by killing a dedicated test encoder before it finalized an MP4. It has an automatic test pattern, no audio and no intact copy of the target. The candidate reference clips show unrelated solid colors.
@@ -39,7 +41,7 @@ Parent preparation took **26.44 s** (`prepare_ms: 26444`). The controller create
 
 The selected seven-second recovery matched **168/168** packet hashes in the recorder receipt. The original input was unchanged (`unchanged: true`). The cloud and local fixture runs with FFmpeg 7.1.6 produced byte-identical MP4s with the same `output_sha256` of `9c068a10ea326fb5412e8300cb90a437c263d08f867eb027dac2484c5a299690`.
 
-**Local execution was faster on this 225 KB sample** (0.58 s local fixture elapsed time vs. 47.02 s on Archil including sandbox provisioning and cleanup). The cloud run demonstrated that three isolated workers could share one video upload and reproduce the local result. Each fork still wrote its own raw stream and output files.
+**Local execution was faster on this 225 KB sample** (0.58 s local fixture elapsed time vs. 47.02 s on Archil including sandbox provisioning and cleanup). The cloud run demonstrated that three isolated workers could share one video upload and reproduce the local result. Archil's architecture pays off as damaged recordings grow larger—uploading a broken file once instead of once per candidate profile—and whenever native media parsers (FFmpeg) should inspect malformed containers inside disposable, isolated sandboxes without cross-trial file collisions. Each fork still wrote its own raw stream and output files.
 
 ### Reproduce the cloud run
 
