@@ -3,31 +3,47 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; media-src data: blob:">
 <title>Last Take • Recovery report</title>
 <style>
+:root{--mono:ui-monospace,"SFMono-Regular",Consolas,monospace}
 *{box-sizing:border-box}body{margin:0;background:#f5f4ed;color:#172a30;font:16px/1.45 system-ui,-apple-system,sans-serif}
 main{max-width:1160px;margin:auto;padding:0 32px 34px}header,.line,section,.bar,.brand{display:flex;align-items:center;justify-content:space-between;gap:12px}
 header{padding:18px 0;border-bottom:1px solid #c0c8c4}.brand{font-weight:850;font-size:23px;letter-spacing:-1px;gap:8px}
-svg{display:block}.tag,small,th,.code,.chip,.tabtime{font:600 12px/1.35 ui-monospace,"SFMono-Regular",Consolas,monospace;letter-spacing:.5px}
+svg{display:block}.tag,small,th,.code,.chip,.tabtime{font:600 12px/1.35 var(--mono);letter-spacing:.5px}
+.num,.tag,small,th,.tabtime,.line b,.bar span,#msg,pre{font-family:var(--mono);font-variant-numeric:tabular-nums}
 .tag,th,small,.chip{text-transform:uppercase}.tag{display:flex;align-items:center;gap:9px}.tag:before{content:"";width:8px;height:8px;background:#e45636;border-radius:50%}
-section{margin:24px 0 20px}h1{font:normal clamp(35px,4.2vw,60px)/1.04 Georgia,serif;letter-spacing:-2px;margin:0 0 9px}p{margin:0;color:#465a60}button,a{color:inherit;cursor:pointer;font:650 15px/1.2 system-ui;text-decoration:none;border-radius:8px;border:1px solid #bcc2bc;padding:12px 18px;white-space:nowrap;background:none}button{background:#13282e;color:#fff;border-color:#13282e}button:hover,a:hover{opacity:.8}
+section{margin:24px 0 20px}h1{font:normal clamp(35px,4.2vw,60px)/1.04 Georgia,serif;letter-spacing:-2px;margin:0 0 9px}p{margin:0;color:#465a60}button,a{color:inherit;cursor:pointer;font:650 15px/1.2 system-ui;text-decoration:none;border-radius:8px;border:1px solid #bcc2bc;padding:12px 18px;white-space:nowrap;background:none}button{background:#13282e;color:#fffefa;border-color:#13282e}button:hover,a:hover{opacity:.8}
 #players{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}.player{background:#fffefa;border:1px solid #cdd0ca;overflow:hidden;border-radius:12px}
-.line{padding:11px 16px;font-size:15px;gap:6px}.line b{font-variant-numeric:tabular-nums}.chip{border-radius:5px;background:#d5f1e2;color:#0b5b43;padding:5px 9px;letter-spacing:.2px}
+.line{padding:11px 16px;font-size:15px;gap:6px;flex-wrap:wrap}.chip{border-radius:5px;background:#d5f1e2;color:#0b5b43;padding:5px 9px;letter-spacing:.2px}
 .fail .chip{background:#ffe4d6;color:#953b18}video{width:100%;display:block;background:#101729;aspect-ratio:16/9;object-fit:contain}.tabtime{color:#5d6963;font-weight:500}
 .track{height:5px;background:#d0d1c9}.track span{height:100%;background:#198262;display:block;width:0}.fail .track span{background:#d8552d}
-.bar{padding:10px 14px;color:#4c615d;font-size:14px}.bar span:last-child{font:13px ui-monospace,monospace}
+.bar{padding:10px 14px;color:#4c615d;font-size:13px}
 h2{margin:0;font-size:22px;letter-spacing:-.6px}.sub{margin-top:22px;margin-bottom:10px}
+#archil-strip{display:grid;grid-template-columns:1.2fr 1.1fr 1.65fr;border:1px solid #cdd0ca;background:#fffefa;box-shadow:none;font-size:13px;overflow-wrap:anywhere}
+#archil-strip>div{padding:12px 16px}#archil-strip>div+div{border-left:1px solid #cdd0ca}
+#archil-strip small{display:block;margin-bottom:5px;color:#586b6d;font-size:11px}
+#archil-strip p{margin-top:3px;font-size:12px}#archil-strip .identical{color:#198262}#archil-strip .mismatch{color:#d8552d}
+.timing{display:grid;grid-template-columns:1fr 1fr;gap:3px 24px}.timing div{display:flex;justify-content:space-between;gap:4px;flex-wrap:wrap}.timing b{white-space:nowrap}
+.fork .tabtime{display:block;margin-top:2px;letter-spacing:0}td:first-child{overflow-wrap:anywhere}td:nth-child(2) .num{display:inline-block;white-space:nowrap}
 table{width:100%;border-collapse:collapse;text-align:left}th{font-size:11px;color:#586b6d}
 th,td{padding:10px 12px;border-bottom:1px solid #cdd1cc}td{font-size:14px;font-variant-numeric:tabular-nums}tr.chosen{background:#ddede4;color:#15533b;font-weight:650}
 footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:22px 0}details{padding:10px 0}summary{cursor:pointer}pre{font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}
 #msg{font-size:13px}#note{font-size:14px;margin:14px 0 0}.smallprint{font-size:12px;border-top:1px solid #cdd1cc;padding-top:12px}
+@media(min-width:771px) and (max-width:960px){
+main{padding-inline:14px}#archil-strip{font-size:12px}#archil-strip p{font-size:11px}
+th,td{padding:9px 5px}td{font-size:13px}td:first-child{min-width:90px}td:nth-child(4),.decision,.fork .tabtime{white-space:nowrap}.fork .tabtime{font-size:11px}}
+@media(max-width:960px){#archil-strip>div{padding:10px}.timing{column-gap:14px}}
 @media(max-width:770px){main{padding:0 14px 20px}section{display:block;margin:17px 0}section button{margin-top:12px}#players{grid-template-columns:1fr;gap:12px}
-.tag{font-size:10px}.line{padding:8px 9px}table,tbody,tr,td{display:block}thead{display:none}tr{display:grid;grid-template-columns:1fr 1fr;gap:2px;border-bottom:1px solid #cdd1cc;padding:8px 6px}
-td{border:none;padding:2px 4px;font-size:13px}td:first-child,td:last-child{font-weight:700}footer>*{font-size:13px}#origin{font-size:14px}}
+#archil-strip{grid-template-columns:1fr 1fr}#archil-strip>div:last-child{grid-column:1/-1;border-left:none;border-top:1px solid #cdd0ca}
+.tag{font-size:10px}.line{padding:8px 9px}table,tbody,tr,td{display:block}thead{display:none}tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px;border-bottom:1px solid #cdd1cc;padding:8px 6px}
+td{border:none;padding:2px 4px;font-size:13px;overflow-wrap:anywhere}td:first-child,.decision{font-weight:700}.decision{grid-area:1/2}td:nth-child(4),.decision{text-align:right}
+td:nth-child(2),.fork{grid-column:1/-1}.fork{display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 10px}.fork:before{content:"Archil fork";color:#586b6d;font-size:12px}
+footer>*{font-size:13px}#origin{font-size:14px}}
+@media(max-width:540px){header{flex-wrap:wrap}#archil-strip{grid-template-columns:1fr}#archil-strip>div+div{border-left:none;border-top:1px solid #cdd0ca}.timing div{display:block}.timing b{display:block}}
 </style></head><body><main>
 <header><div class="brand"><svg aria-hidden="true" viewBox="0 0 36 28" width="36" height="28"><path fill="#192d33" d="M1 9H7L13 25H7ZM10 9H16L22 25H16ZM19 9H25L31 25H25Z"/><circle fill="#eb563b" cx="29" cy="4" r="4"/></svg>Last Take</div><div id="tag" class="tag"></div></header>
 <section><div><h1 id="title"></h1><p id="origin"></p></div><button id="play">Play both</button></section>
 <div id="players"></div>
 <section class="sub"><h2>Recovery trials</h2><small id="stamp"></small></section>
-<table><thead><tr><th>Reference</th><th>Decoder profile</th><th>Duration</th><th>Packet hashes</th><th>Decision</th></tr></thead><tbody id="trials"></tbody></table>
+<table><thead><tr id="trial-head"><th>Reference</th><th>Decoder profile</th><th>Duration</th><th>Packet hashes</th><th>Decision</th></tr></thead><tbody id="trials"></tbody></table>
 <p id="note"></p>
 <footer><a id="save" download="last-take.mp4">↓ &nbsp;Save recovery</a><a id="receipt" download="evidence.json">↓ &nbsp;Evidence JSON</a><button id="check">Check file SHA-256</button><span id="msg" role="status"></span></footer>
 <details><summary>Inspect run details</summary><pre id="raw"></pre></details>
@@ -40,8 +56,50 @@ const two=!!clips[1], winner=r.candidates[r.selected], others=two?[r.comparison,
 const equal=two && r.candidates[r.comparison].packet_digest===winner.packet_digest;
 $('tag').textContent=r.mode+' run  /  '+(r.status==='matched'?'Receipt matched':r.status==='partial'?'Partial recovery':'Decode only');
 $('title').textContent=equal?'Same frames. Two speeds.':two?'One take. Two speeds.':'A second chance to play.';
-$('origin').textContent='Input failed  ·  '+r.probe+(r.duration_hint?'   /   Expected about '+r.duration_hint+' seconds.':'');
-$('stamp').textContent=r.mode==='Archil'?'1 video upload  /  '+r.candidates.length+' Archil forks':'Local FFmpeg  /  '+r.candidates.length+' profiles';
+$('origin').textContent='Input failed  ·  '+r.probe;
+if(r.duration_hint){
+ $('origin').append('   /   Expected about ');
+ make($('origin'),'span','num',r.duration_hint);
+ $('origin').append(' seconds.');
+}
+const archil=r.mode==='Archil', count=r.candidates.length, forkLabel=count===1?'fork':'forks';
+const seconds=ms=>Number.isFinite(ms)?(ms/1000).toFixed(2):null;
+function shortId(parent,id,length=13){
+ const el=make(parent,'span','num',id?id.slice(0,length)+'…':'—');
+ if(id)el.title=id
+}
+$('stamp').textContent=archil?'1 parent → '+count+' copy-on-write '+forkLabel:'Local FFmpeg  /  '+count+' profiles';
+if(archil){
+ const strip=document.createElement('div');
+ strip.id='archil-strip';
+ $('stamp').parentElement.after(strip);
+ function group(label){
+  const block=make(strip,'div');
+  make(block,'small','',label);
+  return block
+ }
+ const parent=group('Parent sandbox');
+ shortId(parent,r.parent);
+ make(parent,'p','num',(r.region??'—')+' · archil '+(r.sdk??'—'));
+ const shared=group('Shared input'), uploads=r.video_uploads??1;
+ make(shared,'span','num',uploads+(uploads===1?' upload':' uploads')+' · ');
+ shortId(shared,r.input_sha256,12);
+ if(!r.input_sha256 || r.candidates.some(x=>!x.input_sha256))make(shared,'p','','Input hash unavailable');
+ else if(r.candidates.every(x=>x.input_sha256===r.input_sha256))make(shared,'p','num identical','identical across '+count+' '+forkLabel);
+ else make(shared,'p','mismatch','Input hash mismatch');
+ const timing=make(group('Timing'),'div','timing');
+ function metric(label,value){
+  const item=make(timing,'div');
+  make(item,'span','',label+' ');
+  make(item,'b','num',value===null?'—':value+' s')
+ }
+ const times=r.candidates.map(x=>x.fork_ms).filter(Number.isFinite);
+ metric('Prepare',seconds(r.prepare_ms));
+ metric('Forks',times.length?seconds(Math.min(...times))+'–'+seconds(Math.max(...times)):null);
+ metric('Parallel race',seconds(r.race_ms));
+ metric('Total',seconds(r.elapsed_ms));
+ make($('trial-head'),'th','','Archil fork')
+}
 const players=[];
 function asBlob(b){const raw=atob(b),bytes=new Uint8Array(raw.length);for(let j=0;j<raw.length;j++)bytes[j]=raw.charCodeAt(j);return new Blob([bytes],{type:'video/mp4'})}
 const files=clips.map(asBlob);
@@ -66,7 +124,18 @@ $('play').onclick=async()=>{
 for(const [i,x] of r.candidates.entries()){
  const tr=make($('trials'),'tr',r.selected===i?'chosen':'');
  const proof=x.packets_match===undefined?'—':x.packets_match?x.frames+' / '+r.expected+' match':'Mismatch';
- for(const val of [x.ref,x.profile+' · '+x.fps+' fps',x.ok?x.seconds.toFixed(2)+' s':'—',proof,x.decision])make(tr,'td','',val)
+ make(tr,'td','',x.ref);
+ make(make(tr,'td','',x.profile+' · '),'span','num',x.fps+' fps');
+ make(tr,'td','num',x.ok?x.seconds.toFixed(2)+' s':'—');
+ make(tr,'td','num',proof);
+ make(tr,'td','decision',x.decision);
+ if(archil){
+  const cell=make(tr,'td','fork'), parts=[];
+  shortId(cell,x.fork);
+  if(Number.isFinite(x.fork_ms))parts.push(seconds(x.fork_ms)+'s fork');
+  if(Number.isFinite(x.ms))parts.push(seconds(x.ms)+'s run');
+  if(parts.length)make(cell,'span','tabtime',parts.join(' · '))
+ }
 }
 $('note').textContent=(equal?'Both versions contain the same ordered video packets. ':'')+(r.duration_hint?'The duration hint rules out clips more than 10% off. ':'')+(r.expected?'The recording receipt checks the result after selection.':'No recording receipt was supplied.');
 $('raw').textContent=JSON.stringify(r,null,2);
@@ -76,6 +145,6 @@ $('check').onclick=async()=>{
  const got=Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,'0')).join('');
  $('msg').textContent=got===r.output_sha256?'File matches this report  •  '+got.slice(0,12)+'…':'File mismatch'}catch{$('msg').textContent='File hashing unavailable here.'}
 };
-$('fine').textContent=(r.mode==='Archil'?'Captured Archil run. ':'Local demonstration. No Archil sandbox was used for this run. ')+
+$('fine').textContent=(archil?'Captured Archil run. ':'Local demonstration. No Archil sandbox was used for this run. ')+
  'Video-only H.264. The file check compares the embedded MP4 with the output digest in this report.';
 </script></body></html>
