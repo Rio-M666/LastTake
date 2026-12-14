@@ -2,7 +2,7 @@
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, suppress
 from fractions import Fraction
 import importlib.metadata
 import hashlib
@@ -81,14 +81,29 @@ def run_remote(box, command):
 
 
 def clean(box):
+    def warn(message, exc):
+        with suppress(Exception):
+            print(message.format(box.id), f'{type(exc).__name__}: {exc}', file=sys.stderr)
+
     try:
-        current = box.refresh()
-        if current.status not in ('stopped', 'failed', 'exited'):
-            current = current.stop()
-        current.delete()
-        print('Released', box.id)
+        current = box.refresh() or box
     except Exception as exc:
-        print(f'Cleanup incomplete for {box.id}. Check Archil console. {exc}', file=sys.stderr)
+        current = box
+        warn('Warning: refresh failed for {}. Using original handle.', exc)
+
+    try:
+        if current.status not in ('stopped', 'failed', 'exited'):
+            current = current.stop() or current
+    except Exception as exc:
+        warn('Warning: stop failed for {}. Trying delete.', exc)
+
+    try:
+        current.delete()
+    except Exception as exc:
+        warn('Cleanup incomplete for {}. Check Archil console.', exc)
+    else:
+        with suppress(Exception):
+            print('Released', box.id)
 
 
 @contextmanager
@@ -99,8 +114,10 @@ def cloud(file, configs, rig, report):
     with Archil(region=region, timeout=180, max_throttle_wait=30) as client, ExitStack() as stack:
         t = time.monotonic()
         parent = client.sandboxes.create(name=tag, base_image='python:3.12-slim-trixie',
-                                         vcpu_count=2, mem_size_mib=2048)
-        stack.callback(clean, parent)
+                                         vcpu_count=2, mem_size_mib=2048,
+                                         max_ttl_seconds=1200, idle_ttl_seconds=360)
+        parent_ref = [parent]
+        stack.callback(lambda: clean(parent_ref[0]))
         print('Archil parent', parent.id, flush=True)
         report.update(parent=parent.id, region=region, sdk=importlib.metadata.version('archil'))
         run_remote(parent, 'set -eu; apt-get update -qq >/dev/null; '
@@ -113,6 +130,7 @@ def cloud(file, configs, rig, report):
             parent.files.upload_file(str(local), '/work/' + remote)
         report['video_uploads'] = 1
         parent = parent.pause()
+        parent_ref[0] = parent
         report['prepare_ms'] = round(1000*(time.monotonic()-t))
         # No additional mounts. The paused parent's root disk contains the input.
         children = []
