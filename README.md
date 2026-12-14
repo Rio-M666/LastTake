@@ -29,29 +29,51 @@ The table describes the **local fixture**. A packet hash excludes the MP4 contai
 
 ## How Archil is used
 
-On **2026-12-14**, Last Take recovered the sample on Archil in `aws-us-east-1` with `archil==0.27.0`. The controller uploaded the damaged video **once** (`video_uploads: 1`) to parent sandbox `01a27291-b545-71ec-a6e7-92aee0e2fcfa`. All three copy-on-write forks reported the same input SHA-256 as the controller.
+Last Take combines **[Archil Disk](https://docs.archil.com/disks/files-and-objects)** and **[copy-on-write Sandbox Forks](https://docs.archil.com/compute/sandboxes/introduction)** so a damaged recording is uploaded **once**, mounted **read-only (`/input`)** across isolated FFmpeg workers, and archived back to Disk for **post-teardown SHA-256 verification** after every VM is destroyed.
+
+### Verified run 1: Included sample (225 KB × 3 forks)
+
+On **2026-12-14**, Last Take recovered `sample/take.mp4` on Archil in `aws-us-east-1` with `archil==0.27.0`. The controller uploaded the damaged video **once** (`video_uploads: 1`, `upload_ms: 1291`) to Archil Disk `dsk-00000000002b1f0e`, mounted it read-only at `/input` on parent sandbox `01a27379-3d1e-73fb-83f3-0932b74a4337`, stopped the parent, and forked three isolated children. All three forks reported the same input SHA-256 (`acbaa687...`) as the controller.
 
 | Decoder profile | Archil fork ID | Fork creation | Worker run | Decision |
 | --- | --- | ---: | ---: | --- |
-| High, 48 fps | `01a27292-1b00-7b6a-98a8-e24aa2542bee` | 3.26 s | 0.45 s | Reject timing |
-| High, 24 fps | `01a27292-2837-7064-b77e-ed73147090a0` | 4.54 s | 1.00 s | Select |
-| Constrained Baseline, 24 fps | `01a27292-3977-7e65-a52f-6611fe6494ea` | 2.22 s | 0.78 s | Reject decode |
+| High, 48 fps | `01a27379-886c-7689-9e0b-c6b40f62f631` | 6.83 s | 0.58 s | Reject timing (3.5 s) |
+| High, 24 fps | `01a27379-a31f-735b-bc10-b9faff7e36a7` | 6.12 s | 1.07 s | Select (7.0 s) |
+| Constrained Baseline, 24 fps | `01a27379-bb06-71f6-908a-4193e6cf6726` | 2.23 s | 0.46 s | Reject decode |
 
-Parent preparation took **26.44 s** (`prepare_ms: 26444`). The controller created the forks in sequence, then measured **3.85 s** for the parallel race (`race_ms: 3850`). The worker times above are measured inside each fork. Total elapsed time was **47.02 s** (`elapsed_ms: 47022`), including downloads and cleanup but excluding local profiling and report rendering. The console reported `Released` for all three children and the parent.
+Upload took **1.29 s** (`upload_ms: 1291`), parent preparation took **19.09 s** (`prepare_ms: 19086`), and the parallel race finished in **2.43 s** (`race_ms: 2428`). Recorded `elapsed_ms` was **45.62 s** (`elapsed_ms: 45617`), covering upload, provisioning, downloads, and full VM teardown (all three children and parent `Released`), before post-teardown Disk archiving/readback and Disk cleanup. Afterward, `recovered.mp4`, `evidence.json`, and `proof.html` were archived to Disk, `recovered.mp4` passed SHA-256 readback verification (`disk_verified: true`), and the ephemeral Disk was released (`Released disk dsk-00000000002b1f0e`).
 
-The selected seven-second recovery matched **168/168** packet hashes in the recorder receipt. The original input was unchanged (`unchanged: true`). The cloud and local fixture runs with FFmpeg 7.1.6 produced byte-identical MP4s with the same `output_sha256` of `9c068a10ea326fb5412e8300cb90a437c263d08f867eb027dac2484c5a299690`.
+The selected seven-second recovery matched **168/168** packet hashes in the recorder receipt, left the original input unchanged (`unchanged: true`), and produced the exact same `output_sha256` (`9c068a10ea326fb5412e8300cb90a437c263d08f867eb027dac2484c5a299690`) as both the Linux FFmpeg 7.1.6 local run and the post-teardown Disk readback (`disk_readback_sha256`).
 
-**Local execution was faster on this 225 KB sample** (0.58 s local fixture elapsed time vs. 47.02 s on Archil including sandbox provisioning and cleanup). The cloud run demonstrated that three isolated workers could share one video upload and reproduce the local result. Archil's architecture pays off as damaged recordings grow larger—uploading a broken file once instead of once per candidate profile—and whenever native media parsers (FFmpeg) should inspect malformed containers inside disposable, isolated sandboxes without cross-trial file collisions. Each fork still wrote its own raw stream and output files.
+### Verified run 2: Practical scale (90.1 MiB 1080p × 6 forks)
+
+To validate the architecture beyond a tiny fixture, we also ran a **90.1 MiB** (`94,513,723 bytes`), 1080p, 30-second (720-frame) interrupted MP4 against **six** distinct 1080p H.264 reference profiles on **2026-12-14** (`aws-us-east-1`, `archil==0.27.0`, Disk `dsk-00000000002b1f7c`, parent `01a2737b-2797-79bd-9ce9-747fed6e8fb0`):
+
+| Decoder profile (1920×1080) | Archil fork ID | Fork creation | Worker run | Measured length | Decision |
+| --- | --- | ---: | ---: | ---: | --- |
+| High, 48 fps | `01a2737b-6cad-7190-a9b2-1c7a27dc96dc` | 6.09 s | 9.20 s | 15.0 s (720 fr) | Reject timing |
+| High, 24 fps | `01a2737b-847a-72ba-86fc-f0a7c9dd56af` | 4.48 s | 9.44 s | 30.0 s (720 fr) | **Select** |
+| High, 30 fps | `01a2737b-95f8-7c13-b56c-647d5a89009d` | 7.57 s | 10.68 s | 24.0 s (720 fr) | Reject timing |
+| High, 60 fps | `01a2737b-b395-7494-b8c9-47d0ec348df1` | 3.05 s | 9.31 s | 12.0 s (720 fr) | Reject timing |
+| Main, 24 fps | `01a2737b-bfb5-7ed2-8c67-bc89c700f171` | 3.43 s | 0.56 s | — | Reject decode |
+| Constrained Baseline, 24 fps | `01a2737b-ccdf-7cdd-a375-476c8256ce25` | 2.24 s | 0.78 s | — | Reject decode |
+
+- **Single multipart upload**: 90.1 MiB uploaded **once** to Archil Disk in **6.66 s** (`upload_ms: 6662`) instead of uploading 540.6 MiB across six workers, then mounted read-only (`/input`) in all six forks with matching `input_sha256` (`4e7029da...`).
+- **Four playable speeds, identical packets**: Four distinct frame rates (`12.0 s`, `15.0 s`, `24.0 s`, `30.0 s`) decoded all 720 frames with the exact same `packet_digest` (`98ef6b8f...`); the 30 s hint isolated `High, 24 fps`, and the receipt verified **720/720** packets.
+- **Parallel isolated race**: Parent setup took **17.49 s** (`prepare_ms: 17491`); the six isolated microVMs completed **39.97 s** of cumulative worker compute in **11.96 s** wall-clock (`race_ms: 11963` — faster than the 13.37 s local 6-way parallel race on macOS FFmpeg 9.0.1).
+- **Post-teardown Disk verification**: Recorded `elapsed_ms` through download and destruction of all 7 sandboxes (`parent` + 6 forks) was **87.90 s** (`elapsed_ms: 87904`). Afterward, `recovered.mp4` and `evidence.json` were archived to Disk and `recovered.mp4` was read back to confirm `disk_readback_sha256 == output_sha256` (`c765c76c...`, `disk_verified: true`) before releasing Disk `dsk-00000000002b1f7c`.
+
+**Local vs. Archil trade-off:** End-to-end local wall-clock time is still faster on a single workstation (`0.58 s` on the Linux fixture vs. `45.62 s` recorded `elapsed_ms` on the 225 KB sample; `13.95 s` vs. `87.90 s` on the 90.1 MiB clip) because cloud runs include upload, VM provisioning, download, and VM teardown (with post-teardown Disk archiving/readback occurring after `elapsed_ms`). Archil's Disk + Fork architecture pays off when damaged recordings are large (one upload instead of one per candidate profile), when native media parsers (FFmpeg) should inspect untrusted/malformed containers inside disposable isolated microVMs with OS-enforced read-only input mounts, and when recovery artifacts should outlive compute sandboxes on durable Disk storage (`--keep-disk`).
 
 ### Reproduce the cloud run
 
 Cloud mode requires an Archil account and key.
 
-1. Read decoder parameter sets and frame rates locally from up to three reference clips. Collapse duplicate configurations. Keep the reference movies and the optional recorder receipt on the controller.
-2. Prepare FFmpeg in one [Archil sandbox](https://docs.archil.com/compute/sandboxes/introduction). Upload the damaged MP4 once, plus the worker and profile JSON, to the parent's root filesystem. Pause the parent.
-3. Create one independent copy-on-write fork per distinct profile. The forks inherit the same input and toolchain. Children can use the exact same scratch paths without overwriting one another. Additional shared mounts are avoided. Provisioning is sequential, then all repair commands run concurrently.
-4. Each child extracts complete AVC units, adds decoder configuration, remuxes without re-encoding, tries a strict full decode, and measures length and packet digests. The controller checks that workers read the same input SHA-256. It keeps only a unique plausible result. With **--compare** it also downloads one rejected timing variant for a visual audit.
-5. Download before shutting down. The controller attempts to stop and delete the children, then the parent. Review the console after any error or interruption. Output JSON records the parent ID, child IDs, tool versions, timing and hashes for a completed cloud run.
+1. Read decoder parameter sets and frame rates locally from up to **six** reference clips. Collapse duplicate configurations. Keep the reference movies and the optional recorder receipt on the controller.
+2. Create an Archil Disk and upload the damaged MP4 **once** via `disk.put_object()` (automatic 4-way multipart upload above 16 MiB). Create one parent [Archil sandbox](https://docs.archil.com/compute/sandboxes/introduction) with that Disk mounted **read-only at `/input`**, prepare FFmpeg plus the worker and profile JSON, and **stop** the parent before forking (Archil requires sandboxes with mounted disks to be stopped before `fork()`).
+3. Create one independent copy-on-write fork per distinct profile. Every fork inherits both the prepared FFmpeg toolchain and the read-only `/input` mount while writing scratch and output files to its own isolated root filesystem. Provisioning is sequential, then all repair commands run concurrently.
+4. Each child reads `/input/take.mp4`, extracts complete AVC units, adds decoder configuration, remuxes without re-encoding, tries a strict full decode, and measures length and packet digests. The controller verifies that every worker saw the same input SHA-256 and keeps only a unique plausible result. With **--compare** it also downloads one rejected timing variant for a visual audit.
+5. Download outputs, stop and delete all children and the parent, then persist `recovered.mp4`, `evidence.json`, and (when generated) `proof.html` to the Archil Disk under `runs/<run-id>/` and read `recovered.mp4` back from Disk to verify its SHA-256 after VM teardown. By default the Disk is deleted afterward; pass **--keep-disk** to retain the vault Disk and artifacts on Archil. Output JSON records the Disk ID, mount metadata, parent/fork IDs, tool versions, timing, and hashes.
 
 ```bash
 python3 -m venv .venv
@@ -60,11 +82,12 @@ python3 -m pip install -r requirements-archil.txt
 export ARCHIL_REGION=aws-us-east-1
 # Supply ARCHIL_API_KEY through your shell or secret manager, outside the project.
 python3 lasttake.py sample/take.mp4 sample/refs/*.mp4 --duration 7 --receipt sample/receipt.txt --compare --archil --out cloud-run
+# Optional: pass --keep-disk to retain the Archil Disk and archived run artifacts after teardown.
 ```
 
-This command sends a copy of the damaged recording to Archil and can consume credits. Use the supplied test data first. The SDK version is pinned to 0.27.0. Allow capacity for a parent plus three children. If capacity is limited, supply only the first two profiles. To smoke-test one worker, supply `sample/refs/clip-02.mp4` as the only reference. Use a fresh output directory on each run. There is no automatic fallback to local mode.
+This command sends a copy of the damaged recording to Archil and can consume credits. Use the supplied test data first. The SDK version is pinned to 0.27.0. Allow capacity for a parent plus up to six children (three for the included sample). If capacity is limited, supply fewer reference clips. To smoke-test one worker, supply `sample/refs/clip-02.mp4` as the only reference. Use a fresh output directory on each run. There is no automatic fallback to local mode.
 
-Open `cloud-run/proof.html` and look under **Recovery trials** for the parent sandbox, shared input hash and timing breakdown. Each row shows the truncated fork ID (full IDs are in **Inspect run details** and `evidence.json`), creation time (`fork_ms`) and worker time (`ms`).
+Open `cloud-run/proof.html` and look under **Recovery trials** for the parent sandbox, Disk ID / `RO /input` status, post-teardown readback badge, shared input hash, and timing breakdown. Each row shows the truncated fork ID (full IDs are in **Inspect run details** and `evidence.json`), creation time (`fork_ms`) and worker time (`ms`).
 
 ## Make a new interrupted test
 
