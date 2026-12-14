@@ -4,7 +4,9 @@ from io import StringIO
 import json
 from pathlib import Path
 import subprocess as sp
+import sys
 from tempfile import TemporaryDirectory
+from threading import Barrier, Event, local
 import unittest
 from unittest.mock import ANY, MagicMock, Mock, call, patch
 
@@ -51,8 +53,31 @@ class Recovery(unittest.TestCase):
         self.assertEqual(self.go(duration=3.5)['status'], 'mismatch')
         self.assertFalse((self.out/'recovered.mp4').exists())
 
+    def assert_decoded_warning(self, args, title, reason):
+        run = sp.run([sys.executable, S.parent/'lasttake.py', DATA, *args, '--out', self.out],
+                     capture_output=True, text=True, timeout=60)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout.splitlines()[-2:], [
+            f'WARNING: {title} ({reason})', f'Local decoded • {self.out.resolve()}'])
+        proof = (self.out/'proof.html').read_text()
+        self.assertIn(title, proof)
+        report = json.JSONDecoder().raw_decode(proof.split('const r=', 1)[1])[0]
+        self.assertEqual(report['status'], 'decoded')
+        self.assertNotIn('matches', report)
+        return report
+
+    def test_single_candidate_without_hint_or_receipt(self):
+        report = self.assert_decoded_warning([REFS[0]], 'RECOVERED — TIMING UNVERIFIED',
+                                             'no duration hint or recorder receipt')
+        self.assertIsNone(report['duration_hint'])
+        self.assertEqual(report['seconds'], 3.5)
+
     def test_no_receipt(self):
-        self.assertEqual(self.go(duration=6.8, receipt=None)['status'], 'decoded')
+        report = self.assert_decoded_warning([*REFS, '--duration', '6.8', '--compare'],
+                                             'RECOVERED — UNVERIFIED BY RECEIPT',
+                                             'speed selected by duration hint only')
+        self.assertEqual(report['duration_hint'], 6.8)
+        self.assertEqual(report['seconds'], 7)
 
     def test_reference_limit(self):
         refs = REFS.copy()
@@ -179,8 +204,8 @@ class SandboxCleanup(unittest.TestCase):
         self.parent.stop.return_value = self.stopped
         self.first, self.second = self.sandbox('first'), self.sandbox('second')
         for child in (self.first, self.second):
-            child.mounts = [Mock(read_only=True)]
-        self.stopped.fork.side_effect = [self.first, self.second]
+            child.mounts = [Mock(path='/input', read_only=True)]
+        self.stopped.fork.return_value = self.first
         self.trace = Mock()
         for name, method in (
             ('create_disk', self.client.disks.create), ('put', self.disk.put_object),
@@ -192,6 +217,19 @@ class SandboxCleanup(unittest.TestCase):
         ):
             self.trace.attach_mock(method, name)
 
+    def mock_parallel_forks(self, *outcomes):
+        # All calls must be in flight before any can fail.
+        started = Barrier(len(outcomes), timeout=5)
+
+        def fork(*, name):
+            started.wait()
+            outcome = outcomes[int(name.rsplit('-', 1)[1])]
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        self.stopped.fork.side_effect = fork
+
     def startup_calls(self, tag):
         return [
             call.create_disk(name=tag), call.put('input/take.mp4', DATA.read_bytes(), content_type='video/mp4'),
@@ -199,37 +237,82 @@ class SandboxCleanup(unittest.TestCase):
             call.create_parent(name=tag, base_image='python:3.12-slim-trixie',
                                vcpu_count=2, mem_size_mib=2048, mounts=[self.mount.return_value],
                                max_ttl_seconds=1200, idle_ttl_seconds=360),
-            call.stop(), call.fork(name=f'{tag}-0')]
+            call.stop()]
+
+    def assert_forks_released(self):
+        self.first.stop.assert_called_once_with()
+        self.second.stop.assert_called_once_with()
+        self.assertCountEqual(self.trace.method_calls[-4:-2], [call.delete_first(), call.delete_second()])
+        self.assertEqual(self.trace.method_calls[-2:], [call.delete_parent(), call.delete_disk()])
 
     def test_cloud_ttl_and_cleanup_on_error(self):
         self.mock_cloud()
+        self.mock_parallel_forks(self.first, self.second)
         with self.assertRaisesRegex(RuntimeError, 'evaluation failed'):
             with cloud(DATA, [{}, {}], self.rig, {'candidates': [{}, {}]}):
                 raise RuntimeError('evaluation failed')
 
         tag = self.client.disks.create.call_args.kwargs['name']
-        self.assertEqual(self.trace.method_calls, self.startup_calls(tag) + [
-            call.fork(name=f'{tag}-1'),
-            call.delete_second(), call.delete_first(), call.delete_parent(), call.delete_disk()])
+        self.assertEqual(self.trace.method_calls[:-6], self.startup_calls(tag))
+        self.assertCountEqual(self.trace.method_calls[-6:-4], [
+            call.fork(name=f'{tag}-0'), call.fork(name=f'{tag}-1')])
+        self.assert_forks_released()
         self.assertEqual(self.parent.files.upload_file.call_args_list, [
             call(str(S.parent/'worker.py'), '/work/worker.py'),
             call(str(self.rig/'profiles.json'), '/work/profiles.json')])
         self.parent.pause.assert_not_called()
         self.parent.delete.assert_not_called()
         self.stopped.stop.assert_not_called()
-        self.first.stop.assert_called_once_with()
-        self.second.stop.assert_called_once_with()
+
+    def test_parallel_forks_keep_candidate_order(self):
+        self.mock_cloud()
+        second_ready = Event()
+        clock = local()
+
+        def fork(*, name):
+            if name.endswith('-0'):
+                self.assertTrue(second_ready.wait(timeout=5))
+                clock.seconds = 0.25
+                return self.first
+            clock.seconds = 0.125
+            second_ready.set()
+            return self.second
+
+        self.stopped.fork.side_effect = fork
+        report = {'candidates': [{}, {}]}
+        with patch('lasttake.time') as timer:
+            timer.monotonic.side_effect = lambda: getattr(clock, 'seconds', 0)
+            with cloud(DATA, [{}, {}], self.rig, report) as (evaluate, fetch, _, _):
+                self.assertEqual(report['candidates'], [
+                    {'fork': 'first', 'fork_ms': 250}, {'fork': 'second', 'fork_ms': 125}])
+                self.assertEqual(self.stdout.getvalue().splitlines()[-2:], ['Fork 1 first', 'Fork 2 second'])
+                for i, child in enumerate((self.first, self.second)):
+                    child.exec.return_value = Mock(exit_code=0, stdout='{}')
+                    evaluate(i)
+                    child.exec.assert_called_once_with(f'cd /work && python3 worker.py {i} /input/take.mp4',
+                                                      timeout_seconds=300)
+                    fetch(i, self.out)
+                    child.files.download_file.assert_called_once_with('/work/recovered.mp4', str(self.out))
+        self.assert_forks_released()
+
+    def test_fork_failure_releases_siblings(self):
+        self.mock_cloud()
+        self.mock_parallel_forks(RuntimeError('fork failed'), self.first, self.second)
+        with self.assertRaisesRegex(RuntimeError, 'fork failed'):
+            with cloud(DATA, [{}, {}, {}], self.rig, {'candidates': [{}, {}, {}]}):
+                self.fail('Fork failure ignored')
+        self.assert_forks_released()
 
     def test_bad_mount_releases_forks(self):
-        for mounts in ([], [Mock(read_only=False)]):
+        for mounts in ([], [Mock(path='/input', read_only=False)], [Mock(path='/other', read_only=True)]):
             with self.subTest(mounts=mounts):
                 self.mock_cloud()
-                self.second.mounts = mounts
+                self.first.mounts = mounts
+                self.mock_parallel_forks(self.first, self.second)
                 with self.assertRaisesRegex(RuntimeError, 'read-only'):
                     with cloud(DATA, [{}, {}], self.rig, {'candidates': [{}, {}]}):
                         self.fail('Invalid mount accepted')
-                self.assertEqual(self.trace.method_calls[-4:], [
-                    call.delete_second(), call.delete_first(), call.delete_parent(), call.delete_disk()])
+                self.assert_forks_released()
 
     def mock_recovery(self):
         self.mock_cloud()
@@ -263,6 +346,7 @@ class SandboxCleanup(unittest.TestCase):
                 embedded = (self.out/'proof.html').read_text().split('const r=', 1)[1]
                 self.assertEqual(json.JSONDecoder().raw_decode(embedded)[0], report)
                 self.assertEqual(self.trace.method_calls, self.startup_calls(tag) + [
+                    call.fork(name=f'{tag}-0'),
                     call.delete_first(), call.delete_parent(),
                     call.put(video, (self.out/'recovered.mp4').read_bytes(), content_type='video/mp4'),
                     call.get(video),

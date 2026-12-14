@@ -10,6 +10,9 @@ header{padding:18px 0;border-bottom:1px solid #c0c8c4}.brand{font-weight:850;fon
 svg{display:block}.tag,small,th,.code,.chip,.tabtime{font:600 12px/1.35 var(--mono);letter-spacing:.5px}
 .num,.tag,small,th,.tabtime,.line b,.bar span,#msg,pre{font-family:var(--mono);font-variant-numeric:tabular-nums}
 .tag,th,small,.chip{text-transform:uppercase}.tag{display:flex;align-items:center;gap:9px}.tag:before{content:"";width:8px;height:8px;background:#e45636;border-radius:50%}
+.tag.matched:before{background:#198262}.tag.decoded{color:#953b18}.tag.decoded:before{background:#d8552d}
+#warning{margin-bottom:20px;padding:14px 18px;background:#ffe4d6;color:#953b18;border-left:4px solid #d8552d;border-radius:6px}
+#warning h2{font:700 16px/1.35 var(--mono);letter-spacing:.2px}#warning p{margin-top:4px;color:inherit}
 section{margin:24px 0 20px}h1{font:normal clamp(35px,4.2vw,60px)/1.04 Georgia,serif;letter-spacing:-2px;margin:0 0 9px}p{margin:0;color:#465a60}button,a{color:inherit;cursor:pointer;font:650 15px/1.2 system-ui;text-decoration:none;border-radius:8px;border:1px solid #bcc2bc;padding:12px 18px;white-space:nowrap;background:none}button{background:#13282e;color:#fffefa;border-color:#13282e}button:hover,a:hover{opacity:.8}
 #players{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}.player{background:#fffefa;border:1px solid #cdd0ca;overflow:hidden;border-radius:12px}
 .line{padding:11px 16px;font-size:15px;gap:6px;flex-wrap:wrap}.chip{border-radius:5px;background:#d5f1e2;color:#0b5b43;padding:5px 9px;letter-spacing:.2px}
@@ -41,6 +44,7 @@ footer>*{font-size:13px}#origin{font-size:14px}}
 </style></head><body><main>
 <header><div class="brand"><svg aria-hidden="true" viewBox="0 0 36 28" width="36" height="28"><path fill="#192d33" d="M1 9H7L13 25H7ZM10 9H16L22 25H16ZM19 9H25L31 25H25Z"/><circle fill="#eb563b" cx="29" cy="4" r="4"/></svg>Last Take</div><div id="tag" class="tag"></div></header>
 <section><div><h1 id="title"></h1><p id="origin"></p></div><button id="play">Play both</button></section>
+<aside id="warning" hidden></aside>
 <div id="players"></div>
 <section class="sub"><h2>Recovery trials</h2><small id="stamp"></small></section>
 <table><thead><tr id="trial-head"><th>Reference</th><th>Decoder profile</th><th>Duration</th><th>Packet hashes</th><th>Decision</th></tr></thead><tbody id="trials"></tbody></table>
@@ -54,7 +58,18 @@ const r=__RUN__, clips=['__MOVIE__','__ALT__'], $=id=>document.getElementById(id
 const make=(p,t,c,v)=>{let n=document.createElement(t);n.className=c||'';n.textContent=v??'';p.append(n);return n};
 const two=!!clips[1], winner=r.candidates[r.selected], others=two?[r.comparison,r.selected]:[r.selected];
 const equal=two && r.candidates[r.comparison].packet_digest===winner.packet_digest;
-$('tag').textContent=r.mode+' run  /  '+(r.status==='matched'?'Receipt matched':r.status==='partial'?'Partial recovery':'Decode only');
+let verdict=r.status==='matched'?'Receipt matched':r.status==='partial'?'Partial recovery':'Decode only';
+if(r.status==='decoded'){
+ const noHint=r.duration_hint==null && r.matches==null, warning=$('warning');
+ verdict=noHint?'Timing unverified':'Unverified by receipt';
+ make(warning,'h2','',noHint?'RECOVERED — TIMING UNVERIFIED':'RECOVERED — UNVERIFIED BY RECEIPT');
+ make(warning,'p','','All '+r.frames+' frames decoded successfully'+(noHint
+  ?'. Original playback speed could not be confirmed (no duration hint or recorder receipt).'
+  :' using the duration hint, but no recorder receipt verified packet completeness or timing.'));
+ warning.hidden=false;
+}
+$('tag').classList.add(r.status);
+$('tag').textContent=r.mode+' run  /  '+verdict;
 $('title').textContent=equal?'Same frames. Two speeds.':two?'One take. Two speeds.':'A second chance to play.';
 $('origin').textContent='Input failed  ·  '+r.probe;
 if(r.duration_hint){

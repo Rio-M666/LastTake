@@ -14,6 +14,7 @@ import shutil
 import subprocess as sp
 import sys
 import tempfile
+from threading import Lock
 import time
 import uuid
 
@@ -196,18 +197,26 @@ def cloud(file, configs, rig, report, keep_disk=False):
             parent = parent.stop()
             parent_ref[0] = parent
             report['prepare_ms'] = round(1000*(time.monotonic()-t))
-            children = []
-            for i in range(len(configs)):
-                t = time.monotonic()
+            fork_lock = Lock()
+
+            def create_fork(i):
+                started = time.monotonic()
                 child = parent.fork(name=f'{tag}-{i}')
-                vm_stack.callback(release, child)
-                if 'mounts' in dir(child):
-                    mounts = child.mounts
-                    if not mounts or any(m.read_only is not True for m in mounts):
-                        raise RuntimeError('Fork missing read-only Disk mount')
-                children.append(child)
-                report['candidates'][i].update(fork=child.id, fork_ms=round(1000*(time.monotonic()-t)))
-                print('Fork', i+1, child.id, flush=True)
+                # Register even if validation or a sibling fails before map yields this child.
+                with fork_lock:
+                    vm_stack.callback(release, child)
+                mounts = getattr(child, 'mounts', None) or []
+                if (len(mounts) != 1 or mounts[0].read_only is not True
+                        or mounts[0].path != '/input'):
+                    raise RuntimeError('Fork missing read-only Disk mount')
+                return child, round(1000*(time.monotonic()-started))
+
+            children = []
+            with ThreadPoolExecutor(max_workers=len(configs)) as pool:
+                for i, (child, fork_ms) in enumerate(pool.map(create_fork, range(len(configs)))):
+                    children.append(child)
+                    report['candidates'][i].update(fork=child.id, fork_ms=fork_ms)
+                    print('Fork', i+1, child.id, flush=True)
 
             def evaluate(i):
                 return json.loads(run_remote(children[i], f'cd /work && python3 worker.py {i} /input/take.mp4'))
@@ -384,6 +393,11 @@ def main(file, refs, out, receipt=None, archil=False, duration=None, compare=Fal
             result['unchanged'] = sha(file) == result['input_sha256']
             write_report(out, result, render_html)
             persist(out, path, render_html)
+    if result['status'] == 'decoded' and receipt is None:
+        if duration is None:
+            print('WARNING: RECOVERED — TIMING UNVERIFIED (no duration hint or recorder receipt)')
+        else:
+            print('WARNING: RECOVERED — UNVERIFIED BY RECEIPT (speed selected by duration hint only)')
     print(result['mode'], result['status'], '•', out.resolve())
     return result
 

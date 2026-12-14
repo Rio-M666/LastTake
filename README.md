@@ -8,6 +8,12 @@ Last Take tries each decoder configuration, decodes the full result, and uses an
 
 ![Offline proof.html generated from the verified Archil cloud run](docs/proof-archil.png)
 
+## Why Last Take (vs. single-pass tools like untrunc)
+
+- **Test profiles in parallel.** Upload the damaged MP4 to Archil Disk once. Each disposable copy-on-write microVM parses the same read-only input with a different decoder profile.
+- **Catch the speed trap.** Duration selects the speed. Hashes verify the data. Ambiguous runs stop with exit code 2 and export no movie. A single playable candidate without a hint or receipt triggers **RECOVERED — TIMING UNVERIFIED**.
+- **Audit the recovery offline.** One `proof.html` file shows side-by-side playback with `--compare`, Archil parent and fork IDs, and a client-side SHA-256 check of the embedded recovery.
+
 ## Reproduce the case
 
 Use Python 3.10+ and FFmpeg with ffprobe on PATH. Tested locally with Python 3.12 and FFmpeg 7.1.6 on Linux. The included diagnostic fixture was created by killing a dedicated test encoder before it finalized an MP4. It has an automatic test pattern, no audio and no intact copy of the target. The candidate reference clips show unrelated solid colors.
@@ -29,7 +35,11 @@ The table describes the **local fixture**. A packet hash excludes the MP4 contai
 
 ## How Archil is used
 
-Last Take combines **[Archil Disk](https://docs.archil.com/disks/files-and-objects)** and **[copy-on-write Sandbox Forks](https://docs.archil.com/compute/sandboxes/introduction)** so a damaged recording is uploaded **once**, mounted **read-only (`/input`)** across isolated FFmpeg workers, and archived back to Disk for **post-teardown SHA-256 verification** after every VM is destroyed.
+The controller uploads the damaged recording **once** to [Archil Disk](https://docs.archil.com/disks/files-and-objects). Each [copy-on-write Sandbox Fork](https://docs.archil.com/compute/sandboxes/introduction) receives only a **read-only `/input` mount** from that Disk. Workers write to their own filesystems and cannot modify the source.
+
+After all VMs are destroyed, the controller archives the recovery to Disk and reads `recovered.mp4` back to verify its SHA-256. It then archives `evidence.json` and, when generated, `proof.html` with the readback result. This check verifies the stored file. The recorder receipt separately checks packet completeness and timing.
+
+Inspect every fork ID, SHA-256 digest, and timing breakdown without an Archil key in the raw JSON for the [included sample](docs/evidence/cloud-disk-sample.json), [90.1 MiB six-profile run](docs/evidence/cloud-large-6p.json), and [dance clip](docs/evidence/cloud-dance-7s.json).
 
 ### Verified run 1: Included sample (225 KB × 3 forks)
 
@@ -71,9 +81,9 @@ Cloud mode requires an Archil account and key.
 
 1. Read decoder parameter sets and frame rates locally from up to **six** reference clips. Collapse duplicate configurations. Keep the reference movies and the optional recorder receipt on the controller.
 2. Create an Archil Disk and upload the damaged MP4 **once** via `disk.put_object()` (automatic 4-way multipart upload above 16 MiB). Create one parent [Archil sandbox](https://docs.archil.com/compute/sandboxes/introduction) with that Disk mounted **read-only at `/input`**, prepare FFmpeg plus the worker and profile JSON, and **stop** the parent before forking (Archil requires sandboxes with mounted disks to be stopped before `fork()`).
-3. Create one independent copy-on-write fork per distinct profile. Every fork inherits both the prepared FFmpeg toolchain and the read-only `/input` mount while writing scratch and output files to its own isolated root filesystem. Provisioning is sequential, then all repair commands run concurrently.
+3. Provision one copy-on-write fork per distinct profile concurrently with `ThreadPoolExecutor`. Each fork inherits FFmpeg and the read-only `/input` mount. Once all forks are ready, run the repair commands in parallel. (The 2026-12-14 runs in `docs/evidence/` were recorded before fork creation was parallelized.)
 4. Each child reads `/input/take.mp4`, extracts complete AVC units, adds decoder configuration, remuxes without re-encoding, tries a strict full decode, and measures length and packet digests. The controller verifies that every worker saw the same input SHA-256 and keeps only a unique plausible result. With **--compare** it also downloads one rejected timing variant for a visual audit.
-5. Download outputs, stop and delete all children and the parent, then persist `recovered.mp4`, `evidence.json`, and (when generated) `proof.html` to the Archil Disk under `runs/<run-id>/` and read `recovered.mp4` back from Disk to verify its SHA-256 after VM teardown. By default the Disk is deleted afterward; pass **--keep-disk** to retain the vault Disk and artifacts on Archil. Output JSON records the Disk ID, mount metadata, parent/fork IDs, tool versions, timing, and hashes.
+5. Download outputs, then stop and delete all children and the parent. Under `runs/<run-id>/` on the Disk, store `recovered.mp4` if available and verify its SHA-256 by reading it back. Save `evidence.json` and any generated `proof.html` alongside it. The controller deletes the Disk by default. Pass **--keep-disk** to retain the input and artifacts on Archil.
 
 ```bash
 python3 -m venv .venv
@@ -98,13 +108,15 @@ python3 lasttake.py test-fresh/take.mp4 test-fresh/refs/*.mp4 --duration 7 --rec
 
 This test requires libx264. A local FFmpeg build with drawtext and a default font gives the generated test card a run ID and frame counter. Without drawtext the encoder uses a plain pattern. Results can differ by a few packets depending on scheduling. Use the counts in your new report.
 
+**Independent local test.** We interrupted a plain FFmpeg `smptebars` encode (640×360, H.264 Main, 30 fps) mid-write with `SIGKILL`, leaving 7,737 bytes. We used no `record.py` or receipt. With 60 fps and 30 fps references and `--duration 5`, Last Take rejected 2.43 s at 60 fps and selected 4.87 s at 30 fps (146 frames, status `decoded`).
+
 To show your own footage, pass `--source path/to/your-clip.mp4` to record.py. This starts and interrupts a **new encode of that clip**, leaving your original file untouched. Explain the re-encoding in your demo. For a separate challenge, remove **both** the duration and receipt arguments. With the sample, two plausible results remain, so Last Take returns exit code 2 and writes evidence without exporting a movie.
 
 ## Scope
 
 - Only use trusted, non-sensitive test files. The local path runs native media parsers. This prototype is neither a public upload service nor a general-purpose recovery utility.
 - Intended for conventional, video-only MP4s that lost the final moov box and contain one contiguous mdat, 4-byte AVC lengths, fixed frame rate, one slice per picture, an opening IDR, no B-frames, and matching parameter sets in a reference. It stops at an incomplete final unit. It does not restore audio, HEVC, fragmented MP4, overwritten data or arbitrary device recordings.
-- A duration hint rejects candidates outside ±10%. A wrong hint can choose the wrong movie. Without an independent receipt, a selected result is marked **decoded**, with no proof of original timing or completeness. A contradictory receipt withholds output. A shorter matching packet prefix is marked **partial** and returns code 2 for review.
+- A duration hint rejects candidates outside ±10%. A wrong hint can choose the wrong movie. Without a receipt, a selected result is marked **decoded** (exit code 0), with no proof of original timing or completeness. A hint alone triggers **RECOVERED — UNVERIFIED BY RECEIPT**. A contradictory receipt withholds output. A shorter matching packet prefix is marked **partial** and returns code 2 for review.
 - Inputs are capped at 256 MiB. Use **--compare** only up to 16 MiB. HTML is generated for recoveries up to 32 MiB. Reports embed footage and may include filenames and sandbox IDs. Review before sharing.
 - Local code is Python standard library plus FFmpeg. See [FFmpeg's MP4 muxer documentation](https://ffmpeg.org/ffmpeg-formats.html#Fragmentation) for why an interrupted non-fragmented recording can be unreadable. [untrunc](https://github.com/anthwlock/untrunc) is an established reference-based repair tool. Last Take implements its own narrow AVC extraction path to study candidate selection and evidence.
 
